@@ -1,0 +1,15 @@
+[package]
+name = "spotpath"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Fast file lookup by partial path via OS indexes with a fallback walk."
+repository = "https://github.com/keygenqt/spotpath"
+authors = ["Vitaliy Zarubin <keygenqt@yandex.ru>"]
+readme = "README.md"
+
+[dependencies]
+ignore = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
