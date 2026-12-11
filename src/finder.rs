@@ -6,6 +6,7 @@
 //! functions are the one-liner entry points.
 
 use crate::error::SpotpathError;
+use crate::lookup::Lookup;
 use crate::{index, normalize, walk};
 use std::path::{Path, PathBuf};
 
@@ -15,12 +16,20 @@ pub fn find(partial: &str) -> Result<Vec<PathBuf>, SpotpathError> {
 }
 
 /// Searches for a partial path in `$HOME`, stops at the first match.
+/// Searches for a partial path in `$HOME`, stops at the first match.
 pub fn find_first(partial: &str) -> Result<Option<PathBuf>, SpotpathError> {
     Ok(Finder::new()
         .max_results(1)
         .find(partial)?
         .into_iter()
         .next())
+}
+
+/// Resolves a partial path in `$HOME` to its on-disk status: existing
+/// matches, a vacant slot in an existing directory, or nothing
+/// definite.
+pub fn lookup(partial: &str) -> Result<Lookup, SpotpathError> {
+    Finder::new().lookup(partial)
 }
 
 /// Builder over the search options; defaults search all of `$HOME`
@@ -73,20 +82,70 @@ impl Finder {
     pub fn find(&self, partial: &str) -> Result<Vec<PathBuf>, SpotpathError> {
         match normalize::normalize_target(partial)? {
             normalize::Target::Absolute(path) => Ok(vec![path]),
-            normalize::Target::Partial(target) => self.cascade(&target),
+            normalize::Target::Partial(target) => self.cascade(&target, self.max_results),
+        }
+    }
+
+    /// Resolves the input to its on-disk status: an existing entry
+    /// or search hits are `Found`, an entry whose parent directory
+    /// is found is `Vacant`, the rest is `NotFound`.
+    pub fn lookup(&self, partial: &str) -> Result<Lookup, SpotpathError> {
+        match normalize::normalize_target(partial)? {
+            normalize::Target::Absolute(path) => Ok(Lookup::Found(vec![path])),
+            // An absent absolute input skips the search — the parent
+            // directory decides between vacant and not found.
+            normalize::Target::Partial(path) if path.is_absolute() => Ok(self.lookup_absent(&path)),
+            normalize::Target::Partial(path) => self.lookup_partial(&path),
         }
     }
 
     /// Index stage first; the walk stage only on an empty index
-    /// result, every stage capped by `max_results`.
-    fn cascade(&self, target: &Path) -> Result<Vec<PathBuf>, SpotpathError> {
+    /// result, every stage capped by the given quota.
+    fn cascade(&self, target: &Path, max_results: usize) -> Result<Vec<PathBuf>, SpotpathError> {
         let root = self.resolve_root()?;
         let mut paths = index::search(&root, target);
         if paths.is_empty() && self.fallback_walk {
-            paths = walk::search(&root, target, self.ignore_hidden, self.max_results);
+            paths = walk::search(&root, target, self.ignore_hidden, max_results);
         }
-        paths.truncate(self.max_results);
+        paths.truncate(max_results);
         Ok(paths)
+    }
+
+    /// The two-stat fast path for an absent absolute input: no
+    /// system utilities, the parent directory decides.
+    fn lookup_absent(&self, path: &Path) -> Lookup {
+        // A `..` tail has no entry name — resolve to not found.
+        if path.file_name().is_none() {
+            return Lookup::NotFound;
+        }
+        match path.parent() {
+            Some(parent) if parent.is_dir() => Lookup::Vacant(path.to_path_buf()),
+            _ => Lookup::NotFound,
+        }
+    }
+
+    /// The relative stages: the entry first, then its parent
+    /// directory; each stage is capped at two candidates.
+    fn lookup_partial(&self, path: &Path) -> Result<Lookup, SpotpathError> {
+        let hits = self.cascade(path, 2)?;
+        if !hits.is_empty() {
+            return Ok(Lookup::Found(hits));
+        }
+        // A bare name has no directory stage; a `..` tail has no
+        // entry name — both resolve to not found.
+        let Some(name) = path.file_name() else {
+            return Ok(Lookup::NotFound);
+        };
+        let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        else {
+            return Ok(Lookup::NotFound);
+        };
+        match self.cascade(parent, 2)?.as_slice() {
+            [dir] if dir.is_dir() => Ok(Lookup::Vacant(dir.join(name))),
+            _ => Ok(Lookup::NotFound),
+        }
     }
 
     /// The explicit root or `$HOME`; a missing home is the only

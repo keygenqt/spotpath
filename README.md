@@ -14,6 +14,8 @@ spotpath queries those indexes first and walks the filesystem only when the inde
 
 - Resolves a partial path through the OS index first — milliseconds instead of a scan
 - Zero-cost fast path: an input that is already an existing absolute path returns directly
+- `lookup` status API: existing matches, a vacant slot in an existing directory, or nothing definite
+- `lookup` never spawns utilities for an absent absolute input — decided by two stat calls
 - macOS: Spotlight via `mdfind`
 - Linux: `plocate`/`locate`, then `localsearch`/`tracker3` (GNOME), then `baloosearch` (KDE)
 - Fallback walk only when the index stage returns nothing — respects `.gitignore`, skips `.git` and hidden entries
@@ -30,13 +32,16 @@ cargo add spotpath
 ```
 
 ```rust
-use spotpath::{find, find_first, Finder};
+use spotpath::{find, find_first, lookup, Finder};
 
 // All matches under $HOME
 let paths = find("src/pages/chat/components/MarkdownView.jsx").unwrap();
 
 // Only the first match
 let first = find_first("src/pages/chat/components/MarkdownView.jsx").unwrap();
+
+// On-disk status: existing matches, a vacant slot, or nothing
+let status = lookup("src/pages/chat/components/MarkdownView.jsx").unwrap();
 
 // Builder: explicit root and limits
 let paths = Finder::new()
@@ -53,6 +58,16 @@ let paths = Finder::new()
 1. **Fast path** — an existing absolute input returns directly, no search.
 2. **Index stage** — the platform index query, results filtered by root prefix and target suffix. An unavailable or empty index is not an error.
 3. **Fallback walk** — a parallel traversal with early exit, used only when the index stage found nothing.
+
+## Lookup
+
+`lookup` resolves a partial path to its on-disk status:
+
+- `Found` — existing matches, capped at two; one is unambiguous, two is ambiguous
+- `Vacant` — the entry is absent, but exactly one existing directory matches its parent path
+- `NotFound` — neither the entry nor an unambiguous location exists
+
+An absent absolute input is decided by two stat calls — no system utilities. A relative input searches the entry first, then its parent directory.
 
 | Platform | Index         | Tool                       |
 | -------- | ------------- | -------------------------- |

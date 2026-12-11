@@ -15,16 +15,26 @@ nothing. Index backends are dumb spawners: they return raw tool
 output and never filter — orchestration and filtering live above
 them.
 
-The layering logic: the finder owns the cascade and the options;
-filter holds the match contract shared by both stages; normalize
-owns input cleanup and the fast path; constants holds the per-OS
-skip lists consumed by the walk.
+The lookup contract: lookup resolves a partial path to its on-disk
+status — `Found` for existing matches (capped at two, ambiguity is
+the caller's decision), `Vacant` for an absent entry whose parent
+directory resolves to exactly one directory, `NotFound` otherwise.
+An absent absolute input is decided by two stat calls, no utilities;
+a relative input searches the entry first, then its parent
+directory.
+
+The layering logic: the finder owns the cascade, the options and
+the lookup stages; lookup holds the outcome contract; filter holds
+the match contract shared by both stages; normalize owns input
+cleanup and the fast path; constants holds the per-OS skip lists
+consumed by the walk.
 
 ## Invariants
 
 - The public surface is the root lib.rs: `find`, `find_first`,
-  `Finder`, `SpotpathError`; modules are private, an item becomes
-  public only through an explicit re-export.
+  `lookup`, `Finder`, `Lookup`, `SpotpathError`; modules are
+  private, an item becomes public only through an explicit
+  re-export.
 - All failures funnel into `SpotpathError`, and the failure set is
   closed: an unavailable indexer, a failed spawn, a walk error
   degrade to an empty result and the next stage — the only errors

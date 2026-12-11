@@ -8,13 +8,16 @@
 //! # Quick start
 //!
 //! ```rust,ignore
-//! use spotpath::{find, find_first, Finder};
+//! use spotpath::{find, find_first, lookup, Finder};
 //!
 //! // All matches under $HOME
 //! let paths = find("src/pages/chat/components/MarkdownView.jsx")?;
 //!
 //! // Only the first match
 //! let first = find_first("src/pages/chat/components/MarkdownView.jsx")?;
+//!
+//! // On-disk status: existing matches, a vacant slot, or nothing
+//! let status = lookup("src/pages/chat/components/MarkdownView.jsx")?;
 //!
 //! // Builder: explicit root and limits
 //! let paths = Finder::new()
@@ -43,6 +46,7 @@
 //! - `filter` — the match contract for candidate paths.
 //! - `finder` — the `Finder` builder and the search cascade.
 //! - `index` — the system index stage backends.
+//! - `lookup` — the lookup outcome: existing matches, a vacant slot, not found.
 //! - `normalize` — input normalization and the fast path.
 //! - `walk` — the fallback walk stage.
 
@@ -51,6 +55,7 @@ mod error;
 mod filter;
 mod finder;
 mod index;
+mod lookup;
 mod normalize;
 mod walk;
 
@@ -58,3 +63,5 @@ pub use error::SpotpathError;
 pub use finder::Finder;
 pub use finder::find;
 pub use finder::find_first;
+pub use finder::lookup;
+pub use lookup::Lookup;
