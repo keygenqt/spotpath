@@ -17,11 +17,13 @@ them.
 
 The lookup contract: lookup resolves a partial path to its on-disk
 status — `Found` for existing matches (capped at two, ambiguity is
-the caller's decision), `Vacant` for an absent entry whose parent
-directory resolves to exactly one directory, `NotFound` otherwise.
-An absent absolute input is decided by two stat calls, no utilities;
-a relative input searches the entry first, then its parent
-directory.
+the caller's decision), `Vacant` for an absent entry whose nearest
+existing ancestor directory is unambiguous, `NotFound` otherwise.
+An absent absolute input is decided by stat calls, no utilities; a
+relative input searches the entry first, then its ancestors. The
+`level` option caps how many trailing directories may be missing;
+a file or an ambiguous resolution stops the climb, and the
+filesystem root never anchors.
 
 The layering logic: the finder owns the cascade, the options and
 the lookup stages; lookup holds the outcome contract; filter holds

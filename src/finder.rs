@@ -8,14 +8,13 @@
 use crate::error::SpotpathError;
 use crate::lookup::Lookup;
 use crate::{index, normalize, walk};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Searches for a partial path in `$HOME`, returns all matches.
 pub fn find(partial: &str) -> Result<Vec<PathBuf>, SpotpathError> {
     Finder::new().find(partial)
 }
 
-/// Searches for a partial path in `$HOME`, stops at the first match.
 /// Searches for a partial path in `$HOME`, stops at the first match.
 pub fn find_first(partial: &str) -> Result<Option<PathBuf>, SpotpathError> {
     Ok(Finder::new()
@@ -39,6 +38,7 @@ pub struct Finder {
     fallback_walk: bool,
     ignore_hidden: bool,
     max_results: usize,
+    level: usize,
 }
 
 impl Finder {
@@ -50,6 +50,7 @@ impl Finder {
             fallback_walk: true,
             ignore_hidden: true,
             max_results: usize::MAX,
+            level: 0,
         }
     }
 
@@ -77,6 +78,14 @@ impl Finder {
         self
     }
 
+    /// Allows up to `level` trailing directories of the path to be
+    /// missing: the nearest existing ancestor directory anchors the
+    /// vacant slot. Zero keeps the strict parent-only contract.
+    pub fn level(mut self, level: usize) -> Self {
+        self.level = level;
+        self
+    }
+
     /// Runs the cascade: an existing absolute input returns directly,
     /// then the system index, then the fallback walk.
     pub fn find(&self, partial: &str) -> Result<Vec<PathBuf>, SpotpathError> {
@@ -87,14 +96,15 @@ impl Finder {
     }
 
     /// Resolves the input to its on-disk status: an existing entry
-    /// or search hits are `Found`, an entry whose parent directory
-    /// is found is `Vacant`, the rest is `NotFound`.
+    /// or search hits are `Found`, an entry whose nearest existing
+    /// ancestor directory (at most `level` directories skipped) is
+    /// unambiguous is `Vacant`, the rest is `NotFound`.
     pub fn lookup(&self, partial: &str) -> Result<Lookup, SpotpathError> {
         match normalize::normalize_target(partial)? {
             normalize::Target::Absolute(path) => Ok(Lookup::Found(vec![path])),
-            // An absent absolute input skips the search — the parent
-            // directory decides between vacant and not found.
-            normalize::Target::Partial(path) if path.is_absolute() => Ok(self.lookup_absent(&path)),
+            // An absent absolute input skips the search — the
+            // ancestor walk decides between vacant and not found.
+            normalize::Target::Partial(path) if path.is_absolute() => self.lookup_absent(&path),
             normalize::Target::Partial(path) => self.lookup_partial(&path),
         }
     }
@@ -111,21 +121,28 @@ impl Finder {
         Ok(paths)
     }
 
-    /// The two-stat fast path for an absent absolute input: no
-    /// system utilities, the parent directory decides.
-    fn lookup_absent(&self, path: &Path) -> Lookup {
+    /// The stat walk for an absent absolute input: no system
+    /// utilities, every candidate is a stat, the nearest existing
+    /// ancestor directory anchors.
+    fn lookup_absent(&self, path: &Path) -> Result<Lookup, SpotpathError> {
         // A `..` tail has no entry name — resolve to not found.
         if path.file_name().is_none() {
-            return Lookup::NotFound;
+            return Ok(Lookup::NotFound);
         }
-        match path.parent() {
-            Some(parent) if parent.is_dir() => Lookup::Vacant(path.to_path_buf()),
-            _ => Lookup::NotFound,
-        }
+        self.walk_up(path, &|candidate| {
+            if candidate.is_dir() {
+                Ok(Ancestor::Anchor(candidate.to_path_buf()))
+            } else if candidate.exists() {
+                // a file in the way: the tail is not built through it
+                Ok(Ancestor::Blocked)
+            } else {
+                Ok(Ancestor::Absent)
+            }
+        })
     }
 
-    /// The relative stages: the entry first, then its parent
-    /// directory; each stage is capped at two candidates.
+    /// The relative stages: the entry first, then the ancestor
+    /// walk; each stage is capped at two candidates.
     fn lookup_partial(&self, path: &Path) -> Result<Lookup, SpotpathError> {
         let hits = self.cascade(path, 2)?;
         if !hits.is_empty() {
@@ -133,19 +150,65 @@ impl Finder {
         }
         // A bare name has no directory stage; a `..` tail has no
         // entry name — both resolve to not found.
-        let Some(name) = path.file_name() else {
+        if path.file_name().is_none() {
             return Ok(Lookup::NotFound);
-        };
-        let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        else {
-            return Ok(Lookup::NotFound);
-        };
-        match self.cascade(parent, 2)?.as_slice() {
-            [dir] if dir.is_dir() => Ok(Lookup::Vacant(dir.join(name))),
-            _ => Ok(Lookup::NotFound),
         }
+        if path
+            .parent()
+            .is_none_or(|parent| parent.as_os_str().is_empty())
+        {
+            return Ok(Lookup::NotFound);
+        }
+        // The verdict per candidate mirrors the absolute stage: one
+        // directory anchors, a file or a pair stops the walk.
+        self.walk_up(path, &|candidate| {
+            Ok(match self.cascade(candidate, 2)?.as_slice() {
+                [dir] if dir.is_dir() => Ancestor::Anchor(dir.clone()),
+                [_, ..] => Ancestor::Blocked,
+                [] => Ancestor::Absent,
+            })
+        })
+    }
+
+    /// The ancestor walk shared by both lookup stages: the nearest
+    /// existing ancestor directory anchors the vacant slot, at most
+    /// `level` trailing directories skipped. A blocked candidate
+    /// stops the walk — nothing above a file or a pair helps; the
+    /// filesystem root never anchors.
+    fn walk_up(
+        &self,
+        path: &Path,
+        resolve: &dyn Fn(&Path) -> Result<Ancestor, SpotpathError>,
+    ) -> Result<Lookup, SpotpathError> {
+        let mut skipped = 0usize;
+        let mut cursor = path.parent();
+        while let Some(parent) = cursor {
+            // the filesystem root and the empty path have no
+            // components of their own — neither anchors the climb
+            if !has_own_components(parent) {
+                return Ok(Lookup::NotFound);
+            }
+            // the budget is spent: no candidate above it helps either
+            if skipped > self.level {
+                return Ok(Lookup::NotFound);
+            }
+            match resolve(parent)? {
+                Ancestor::Anchor(dir) => {
+                    // the candidates come from the parent chain, the
+                    // tail is the path behind the anchor
+                    return Ok(match path.strip_prefix(parent) {
+                        Ok(tail) => Lookup::Vacant(dir.join(tail)),
+                        Err(_) => Lookup::NotFound,
+                    });
+                }
+                Ancestor::Blocked => return Ok(Lookup::NotFound),
+                Ancestor::Absent => {
+                    skipped += 1;
+                    cursor = parent.parent();
+                }
+            }
+        }
+        Ok(Lookup::NotFound)
     }
 
     /// The explicit root or `$HOME`; a missing home is the only
@@ -159,6 +222,25 @@ impl Finder {
             _ => Err(SpotpathError::Home("$HOME is not set".into())),
         }
     }
+}
+
+/// The verdict on one ancestor candidate of the climb.
+enum Ancestor {
+    /// Exactly one existing directory — the walk anchors here.
+    Anchor(PathBuf),
+    /// An existing file or an ambiguous resolution — nothing above
+    /// it helps, the walk stops.
+    Blocked,
+    /// Nothing on disk — the walk continues upward.
+    Absent,
+}
+
+/// The path carries at least one component of its own: the
+/// filesystem root and the empty path have none — neither anchors
+/// the climb.
+fn has_own_components(path: &Path) -> bool {
+    path.components()
+        .any(|component| matches!(component, Component::Normal(_)))
 }
 
 /// The default finder options.

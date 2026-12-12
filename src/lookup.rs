@@ -14,8 +14,9 @@ pub enum Lookup {
     /// Existing matches: the exact absolute input or search hits,
     /// at most two — one is unambiguous, two is ambiguous.
     Found(Vec<PathBuf>),
-    /// The entry is absent, but exactly one existing directory
-    /// matches its parent path — the joined location.
+    /// The entry is absent, but the nearest existing ancestor
+    /// directory is unambiguous — the joined location; the finder's
+    /// `level` caps how many trailing directories may be missing.
     Vacant(PathBuf),
     /// Neither the entry nor an unambiguous location exists.
     NotFound,

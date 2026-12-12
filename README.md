@@ -15,7 +15,8 @@ spotpath queries those indexes first and walks the filesystem only when the inde
 - Resolves a partial path through the OS index first — milliseconds instead of a scan
 - Zero-cost fast path: an input that is already an existing absolute path returns directly
 - `lookup` status API: existing matches, a vacant slot in an existing directory, or nothing definite
-- `lookup` never spawns utilities for an absent absolute input — decided by two stat calls
+- `lookup` never spawns utilities for an absent absolute input — decided by stat calls
+- `Finder::level(n)` — a vacant slot anchors to the nearest existing ancestor directory, up to `n` trailing directories missing
 - macOS: Spotlight via `mdfind`
 - Linux: `plocate`/`locate`, then `localsearch`/`tracker3` (GNOME), then `baloosearch` (KDE)
 - Fallback walk only when the index stage returns nothing — respects `.gitignore`, skips `.git` and hidden entries
@@ -64,10 +65,12 @@ let paths = Finder::new()
 `lookup` resolves a partial path to its on-disk status:
 
 - `Found` — existing matches, capped at two; one is unambiguous, two is ambiguous
-- `Vacant` — the entry is absent, but exactly one existing directory matches its parent path
+- `Vacant` — the entry is absent, but the nearest existing ancestor directory is unambiguous
 - `NotFound` — neither the entry nor an unambiguous location exists
 
-An absent absolute input is decided by two stat calls — no system utilities. A relative input searches the entry first, then its parent directory.
+An absent absolute input is decided by stat calls — no system utilities. A relative input searches the entry first, then its ancestors.
+
+By default only the parent directory may miss the entry. With `Finder::level(n)` up to `n` trailing directories of the path may be missing: the nearest existing ancestor directory anchors the vacant slot. A file or an ambiguous resolution on the way stops the climb — nothing above it helps — and the filesystem root never anchors.
 
 | Platform | Index         | Tool                       |
 | -------- | ------------- | -------------------------- |

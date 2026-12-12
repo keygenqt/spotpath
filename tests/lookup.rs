@@ -141,3 +141,96 @@ fn parent_hit_that_is_a_file_is_not_found() {
         .unwrap();
     assert_eq!(status, Lookup::NotFound);
 }
+
+#[test]
+fn level_joins_missing_dirs_to_existing_anchor() {
+    let sandbox = Sandbox::new();
+    sandbox.mkdir("src/pages");
+    let missing = sandbox.path().join("src/pages/chat/components/NewFile.rs");
+    let status = Finder::new()
+        .root(sandbox.path())
+        .level(2)
+        .lookup(missing.to_str().unwrap())
+        .unwrap();
+    assert_eq!(status, Lookup::Vacant(missing));
+}
+
+#[test]
+fn level_budget_exceeded_is_not_found() {
+    let sandbox = Sandbox::new();
+    sandbox.mkdir("src");
+    // Three missing directories against a budget of two.
+    let missing = sandbox.path().join("src/a/b/c/NewFile.rs");
+    let status = Finder::new()
+        .root(sandbox.path())
+        .level(2)
+        .lookup(missing.to_str().unwrap())
+        .unwrap();
+    assert_eq!(status, Lookup::NotFound);
+}
+
+#[test]
+fn level_zero_keeps_strict_contract() {
+    let sandbox = Sandbox::new();
+    sandbox.mkdir("src");
+    let missing = sandbox.path().join("src/pages/NewFile.rs");
+    let status = Finder::new()
+        .root(sandbox.path())
+        .lookup(missing.to_str().unwrap())
+        .unwrap();
+    assert_eq!(status, Lookup::NotFound);
+}
+
+#[test]
+fn level_walk_stops_at_file_in_the_way() {
+    let sandbox = Sandbox::new();
+    // `src/pages` exists as a file: the tail is not built through it.
+    sandbox.touch("src/pages");
+    let missing = sandbox.path().join("src/pages/chat/NewFile.rs");
+    let status = Finder::new()
+        .root(sandbox.path())
+        .level(3)
+        .lookup(missing.to_str().unwrap())
+        .unwrap();
+    assert_eq!(status, Lookup::NotFound);
+}
+
+#[test]
+fn level_resolves_relative_target_through_missing_dirs() {
+    let sandbox = Sandbox::new();
+    sandbox.mkdir("src/pages");
+    let status = Finder::new()
+        .root(sandbox.path())
+        .level(2)
+        .lookup("src/pages/chat/NewFile.rs")
+        .unwrap();
+    assert_eq!(
+        status,
+        Lookup::Vacant(sandbox.path().join("src/pages/chat/NewFile.rs"))
+    );
+}
+
+#[test]
+fn level_walk_stops_at_ambiguous_ancestor() {
+    let sandbox = Sandbox::new();
+    sandbox.touch("a/shared/one.txt");
+    sandbox.touch("b/shared/one.txt");
+    // Two `shared` candidates block the climb even with budget left.
+    let status = Finder::new()
+        .root(sandbox.path())
+        .level(3)
+        .lookup("shared/two.txt")
+        .unwrap();
+    assert_eq!(status, Lookup::NotFound);
+}
+
+#[test]
+fn filesystem_root_never_anchors() {
+    // Every ancestor is missing: the walk reaches `/`, which carries
+    // no components of its own and cannot anchor.
+    let status = Finder::new()
+        .level(3)
+        .lookup("/definitely-missing-spotpath-root-anchor/one.txt")
+        .unwrap();
+    assert_eq!(status, Lookup::NotFound);
+}
